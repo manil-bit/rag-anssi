@@ -15,28 +15,41 @@ NB_CHUNKS_RECUPERES = 5
 MODELE_LLM = "claude-haiku-4-5-20251001"
 
 
+# === GESTION DE LA CLÉ API (compatible local + Streamlit Cloud) ===
+def get_api_key():
+    """Récupère la clé API depuis .env (local) ou Streamlit secrets (cloud)."""
+    load_dotenv()
+    key = os.getenv("ANTHROPIC_API_KEY")
+    if not key:
+        try:
+            key = st.secrets["ANTHROPIC_API_KEY"]
+        except Exception:
+            pass
+    return key
+
+
 # === INITIALISATION (chargée une seule fois grâce au cache Streamlit) ===
 @st.cache_resource
 def charger_modele_embeddings():
-    """Charge le modèle d'embeddings une seule fois (en cache)."""
     return SentenceTransformer("paraphrase-multilingual-MiniLM-L12-v2")
 
 
 @st.cache_resource
 def charger_collection():
-    """Connecte à la base Chroma une seule fois (en cache)."""
     client_chroma = chromadb.PersistentClient(path=DOSSIER_DB)
     return client_chroma.get_collection(NOM_COLLECTION)
 
 
 @st.cache_resource
 def charger_client_llm():
-    """Charge le client Anthropic une seule fois (en cache)."""
-    load_dotenv()
-    return Anthropic()
+    api_key = get_api_key()
+    if not api_key:
+        st.error("❌ Clé API Anthropic manquante. Configure-la dans les secrets Streamlit ou dans .env")
+        st.stop()
+    return Anthropic(api_key=api_key)
 
 
-# === FONCTIONS RAG (identiques au script précédent) ===
+# === FONCTIONS RAG ===
 def chercher_chunks_pertinents(question, modele, collection, k=NB_CHUNKS_RECUPERES):
     embedding_question = modele.encode(question).tolist()
     resultats = collection.query(
@@ -89,7 +102,6 @@ def interroger_claude(prompt, client):
 
 # === INTERFACE STREAMLIT ===
 
-# Configuration de la page
 st.set_page_config(
     page_title="Assistant Cybersécurité ANSSI",
     page_icon="🔐",
@@ -97,18 +109,15 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Header
 st.title("🔐 Assistant Cybersécurité ANSSI")
 st.markdown("*Posez vos questions sur la cybersécurité. L'assistant répond à partir des guides officiels de l'ANSSI.*")
 st.divider()
 
-# Chargement des ressources (avec spinner la première fois)
 with st.spinner("Initialisation de l'agent..."):
     modele_embed = charger_modele_embeddings()
     collection = charger_collection()
     client_llm = charger_client_llm()
 
-# Sidebar avec infos
 with st.sidebar:
     st.header("ℹ️ À propos")
     st.markdown(f"""
@@ -133,32 +142,31 @@ with st.sidebar:
     if st.button("🗑️ Effacer l'historique"):
         st.session_state.messages = []
         st.rerun()
+    
+    st.divider()
+    st.markdown("**👤 Développé par :** [Manil Talamali](https://github.com/manil-bit)")
 
-# Initialiser l'historique de chat dans la session
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-# Afficher l'historique
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
         if msg.get("sources"):
             with st.expander("📎 Sources utilisées"):
                 for i, src in enumerate(msg["sources"], 1):
-                    st.markdown(f"**Extrait {i}** - *{src['source']}* (chunk #{src['chunk_num']}, similarité : {1 - src['distance']:.2f})")
+                    similarite = 1 - src['distance']
+                    st.markdown(f"**Extrait {i}** - *{src['source']}* (chunk #{src['chunk_num']}, similarité : {similarite:.2f})")
                     st.text(src['texte'][:300] + "...")
                     st.divider()
 
-# Zone de saisie
 question = st.chat_input("Pose ta question sur la cybersécurité...")
 
 if question:
-    # Afficher la question de l'utilisateur
     st.session_state.messages.append({"role": "user", "content": question})
     with st.chat_message("user"):
         st.markdown(question)
     
-    # Générer la réponse
     with st.chat_message("assistant"):
         with st.spinner("🔍 Recherche dans les guides ANSSI..."):
             chunks = chercher_chunks_pertinents(question, modele_embed, collection)
@@ -169,7 +177,6 @@ if question:
         
         st.markdown(reponse)
         
-        # Afficher les sources dans un expander
         with st.expander("📎 Sources utilisées"):
             for i, src in enumerate(chunks, 1):
                 similarite = 1 - src['distance']
@@ -177,7 +184,6 @@ if question:
                 st.text(src['texte'][:300] + "...")
                 st.divider()
     
-    # Sauvegarder dans l'historique
     st.session_state.messages.append({
         "role": "assistant",
         "content": reponse,
